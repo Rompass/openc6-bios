@@ -6,6 +6,7 @@ set(HAL_TARGET_SRCS
     "targets/c6/hal_ws2812.c"
     "targets/c6/hal_thermal.c"
     "targets/c6/hal_power.c"
+    "targets/c6/hal_crypto.c"
 )
 
 set(HAL_TARGET_REQUIRES

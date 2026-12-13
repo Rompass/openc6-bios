@@ -31,6 +31,7 @@
 #include "esp_netif.h"
 #include "hal_flash.h"
 #include "openc6_fs.h"
+#include "hal_crypto.h"
 #include <math.h>
 
 #define SANDBOX_BLOCK_MAGIC      0x53424D4FUL
@@ -642,14 +643,13 @@ int sandbox_dispatch_trap(sandbox_trap_frame_t *frame, uint32_t mcause, uint32_t
                 break;
 
             case SYS_SHA256: {
-                extern void bios_sha256_compute(const uint8_t *input, uint32_t len, uint8_t *output);
                 const uint8_t *input = (const uint8_t *)frame->a0;
                 uint32_t len = frame->a1;
                 uint8_t *output = (uint8_t *)frame->a2;
                 uintptr_t a_start = (uintptr_t)g_sandbox_arena;
                 uintptr_t a_end   = a_start + g_sandbox_arena_size;
                 if ((uintptr_t)output >= a_start && ((uintptr_t)output + 32) <= a_end) {
-                    bios_sha256_compute(input, len, output);
+                    hal_crypto_sha256(input, len, output);
                     frame->a0 = 0;
                 } else {
                     frame->a0 = (uint32_t)-1;
