@@ -12,11 +12,12 @@
  *
  * Implements a freestanding, zero-dependency, C99-compliant Terminal User
  * Interface (TUI) based on POSIX termios and raw ANSI escape sequences.
- * Automates host dependencies, ESP-IDF v6.1 toolchain deployment,
- * BIOS firmware compilation, full flash erasure, and firmware flashing.
+ * Automates host dependencies, ESP-IDF toolchain deployment,
+ * dynamic multi-target platform selection, BIOS firmware compilation,
+ * flash erasure, and firmware flashing.
  *
  * @author OpenC6 Project
- * @version 2.0-ME
+ * @version 2.1-ME
  * @license MPL-2.0
  */
 
@@ -27,6 +28,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <ctype.h>
 #include <unistd.h>
 #include <termios.h>
 #include <signal.h>
@@ -55,6 +57,26 @@
 #define TUI_MIN_COLS 80
 #define TUI_MIN_ROWS 24
 
+#define OPENC6_VERSION_STR "v2.1-ME"
+
+/* ============================================================================
+ * TARGET PLATFORM CONFIGURATION
+ * ============================================================================ */
+
+#define MAX_TARGETS 16
+
+typedef struct {
+    char id[16];         /**< Short ID matching open_hal/targets/<id> (e.g. "c6") */
+    char name[64];       /**< Human-readable label (e.g. "ESP32-C6 (Zero / DevKit)") */
+    char idf_target[32]; /**< ESP-IDF target name (e.g. "esp32c6") */
+    char boot_pin[32];   /**< Boot strapping pin info (e.g. "GPIO 9") */
+} target_info_t;
+
+typedef struct {
+    target_info_t items[MAX_TARGETS];
+    int count;
+} target_list_t;
+
 typedef enum {
     PKG_PACMAN,  /**< Arch Linux, Manjaro, EndeavourOS */
     PKG_APT,     /**< Ubuntu, Debian, Pop!_OS, Mint     */
@@ -65,7 +87,7 @@ typedef struct {
     char distro_name[64];
     package_manager_t pkg_mgr;
     bool is_wsl;
-    char install_cmd[512]; /**< Expanded to 512 to prevent truncation of long apt commands */
+    char install_cmd[512];
 } system_info_t;
 
 static struct termios s_orig_termios;
@@ -74,6 +96,78 @@ static bool s_raw_mode_active = false;
 /* Buffer holding the last captured log lines for error reporting */
 #define LOG_LINES_COUNT 5
 static char s_last_log_history[LOG_LINES_COUNT][256];
+
+/* ============================================================================
+ * TARGETS CONFIG PARSER
+ * ============================================================================ */
+
+static void trim_whitespace(char *str) {
+    if (!str) return;
+    char *p = str;
+    while (isspace((unsigned char)*p)) p++;
+    if (p != str) memmove(str, p, strlen(p) + 1);
+
+    size_t len = strlen(str);
+    while (len > 0 && isspace((unsigned char)str[len - 1])) {
+        str[--len] = '\0';
+    }
+}
+
+static void sys_load_targets(target_list_t *list) {
+    list->count = 0;
+
+    const char *candidates[] = {
+        "setup/targets.conf",
+        "targets.conf",
+        "../targets.conf",
+        "../../setup/targets.conf"
+    };
+
+    FILE *fp = NULL;
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        fp = fopen(candidates[i], "r");
+        if (fp) break;
+    }
+
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp) && list->count < MAX_TARGETS) {
+            trim_whitespace(line);
+            if (line[0] == '\0' || line[0] == '#') continue;
+
+            char *saveptr = NULL;
+            char *tid   = strtok_r(line, "|", &saveptr);
+            char *tname = strtok_r(NULL, "|", &saveptr);
+            char *tidf  = strtok_r(NULL, "|", &saveptr);
+            char *tpin  = strtok_r(NULL, "|", &saveptr);
+
+            if (tid && tname && tidf) {
+                trim_whitespace(tid);
+                trim_whitespace(tname);
+                trim_whitespace(tidf);
+                if (tpin) trim_whitespace(tpin);
+
+                target_info_t *t = &list->items[list->count];
+                strncpy(t->id, tid, sizeof(t->id) - 1);
+                strncpy(t->name, tname, sizeof(t->name) - 1);
+                strncpy(t->idf_target, tidf, sizeof(t->idf_target) - 1);
+                strncpy(t->boot_pin, tpin ? tpin : "BOOT Button", sizeof(t->boot_pin) - 1);
+                list->count++;
+            }
+        }
+        fclose(fp);
+    }
+
+    /* Fallback default if targets.conf is missing or empty */
+    if (list->count == 0) {
+        target_info_t *t = &list->items[0];
+        strncpy(t->id, "c6", sizeof(t->id) - 1);
+        strncpy(t->name, "ESP32-C6 (Zero / DevKit)", sizeof(t->name) - 1);
+        strncpy(t->idf_target, "esp32c6", sizeof(t->idf_target) - 1);
+        strncpy(t->boot_pin, "GPIO 9", sizeof(t->boot_pin) - 1);
+        list->count = 1;
+    }
+}
 
 /* ============================================================================
  * TERMINAL CONTROL
@@ -146,11 +240,8 @@ static void tui_draw_background(int rows, int cols) {
     }
 }
 
-/**
- * @brief Renders dialog box at explicitly designated screen coordinates.
- */
 static void tui_draw_dialog_ex(const char *title, int width, int height, int start_row, int start_col) {
-    /* 1. Draw Gray Dialog Body */
+    /* 1. Body */
     printf(ANSI_BG_GRAY ANSI_FG_BLACK);
     for (int r = 0; r < height; r++) {
         tui_move_cursor(start_row + r, start_col);
@@ -159,7 +250,7 @@ static void tui_draw_dialog_ex(const char *title, int width, int height, int sta
         }
     }
 
-    /* 2. Draw Borders */
+    /* 2. Borders */
     tui_move_cursor(start_row, start_col);
     printf("┌");
     for (int i = 0; i < width - 2; i++) printf("─");
@@ -183,29 +274,21 @@ static void tui_draw_dialog_ex(const char *title, int width, int height, int sta
     tui_move_cursor(start_row, title_pos);
     printf("┤ " ANSI_BOLD "%s" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK " ├", title);
 
-    /* 4. Draw Shadows with strict boundary coordinates */
+    /* 4. Shadow */
     printf(ANSI_RESET ANSI_BG_BLACK);
-
-    /* Right Shadow */
     for (int r = 1; r <= height; r++) {
         tui_move_cursor(start_row + r, start_col + width);
         printf("  ");
     }
-
-    /* Bottom Shadow */
     tui_move_cursor(start_row + height, start_col + 2);
     for (int c = 0; c < width; c++) {
         putchar(' ');
     }
 
-    /* Reset back to gray background */
     printf(ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK);
     fflush(stdout);
 }
 
-/**
- * @brief Renders centered dialog box on the screen.
- */
 static void tui_draw_dialog(const char *title, int width, int height, int *out_start_row, int *out_start_col) {
     int rows, cols;
     tui_get_window_size(&rows, &cols);
@@ -283,19 +366,18 @@ static void sys_detect_distribution(system_info_t *info) {
                  "%spacman -Sy --noconfirm base-devel git wget cmake ninja python python-pip",
                  sudo_prefix);
     } else if (strcmp(id, "ubuntu") == 0 || strcmp(id, "debian") == 0 || strcmp(id, "pop") == 0 || strcmp(id, "linuxmint") == 0 ||
-        strstr(id_like, "debian") || strstr(id_like, "ubuntu")) {
+               strstr(id_like, "debian") || strstr(id_like, "ubuntu")) {
         info->pkg_mgr = PKG_APT;
-    /* Comprehensive Ubuntu dependencies: includes python3-pip, python-is-python3, libffi-dev and libssl-dev */
-    snprintf(info->install_cmd, sizeof(info->install_cmd),
-             "%sDEBIAN_FRONTEND=noninteractive apt-get update && "
-             "%sDEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "
-             "build-essential git wget cmake ninja-build python3 python3-pip python3-venv "
-             "python-is-python3 libffi-dev libssl-dev libusb-1.0-0 dfu-util",
-             sudo_prefix, sudo_prefix);
-        } else {
-            info->pkg_mgr = PKG_UNKNOWN;
-            strncpy(info->install_cmd, "Ensure build-essential/base-devel, git, cmake, ninja, python3, pip, and venv are installed.", sizeof(info->install_cmd) - 1);
-        }
+        snprintf(info->install_cmd, sizeof(info->install_cmd),
+                 "%sDEBIAN_FRONTEND=noninteractive apt-get update && "
+                 "%sDEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "
+                 "build-essential git wget cmake ninja-build python3 python3-pip python3-venv "
+                 "python-is-python3 libffi-dev libssl-dev libusb-1.0-0 dfu-util",
+                 sudo_prefix, sudo_prefix);
+    } else {
+        info->pkg_mgr = PKG_UNKNOWN;
+        strncpy(info->install_cmd, "Ensure build-essential/base-devel, git, cmake, ninja, python3, pip, and venv are installed.", sizeof(info->install_cmd) - 1);
+    }
 }
 
 static bool sys_check_tool_installed(const char *binary) {
@@ -328,16 +410,12 @@ static void sanitize_log_line(char *str) {
     *dst = '\0';
 }
 
-/**
- * @brief Executes command while rendering an aesthetic bottom console log window.
- */
 static bool run_task_with_log_box(const char *task_title, const char *command) {
     int rows, cols;
     tui_get_window_size(&rows, &cols);
 
     tui_draw_background(rows, cols);
 
-    /* 1. Upper status dialog: positioned at row 3 */
     int top_height = 9;
     int top_width = 74;
     int top_row = 3;
@@ -355,13 +433,11 @@ static bool run_task_with_log_box(const char *task_title, const char *command) {
     printf(ANSI_BG_GRAY ANSI_FG_CYAN ANSI_BOLD "Status: ACTIVE (Do not interrupt)..." ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK);
     fflush(stdout);
 
-    /* 2. Lower Black Console Log Window (Bottom 7 rows) */
     int log_h = 7;
     int log_w = cols - 8;
     int log_r = rows - log_h - 1;
     int log_c = 5;
 
-    /* Frame and background fill: 100% black inside to avoid any blue leakage */
     tui_move_cursor(log_r, log_c);
     printf(ANSI_BG_BLACK ANSI_FG_CYAN "┌");
     for (int i = 0; i < log_w - 2; i++) printf("─");
@@ -382,12 +458,10 @@ static bool run_task_with_log_box(const char *task_title, const char *command) {
     for (int i = 0; i < log_w - 2; i++) printf("─");
     printf("┘");
 
-    /* Header for console */
     tui_move_cursor(log_r, log_c + 4);
     printf(ANSI_BG_BLACK ANSI_FG_CYAN "┤ " ANSI_BOLD "Terminal Console Output" ANSI_RESET ANSI_BG_BLACK ANSI_FG_CYAN " ├");
     fflush(stdout);
 
-    /* Pipe execution */
     char full_cmd[512];
     snprintf(full_cmd, sizeof(full_cmd), "%s 2>&1", command);
 
@@ -410,7 +484,6 @@ static bool run_task_with_log_box(const char *task_title, const char *command) {
         }
         strncpy(s_last_log_history[LOG_LINES_COUNT - 1], raw_line, sizeof(s_last_log_history[0]) - 1);
 
-        /* Render lines strictly filling interior between borders */
         printf(ANSI_BG_BLACK ANSI_FG_GREEN);
         for (int i = 0; i < LOG_LINES_COUNT; i++) {
             tui_move_cursor(log_r + 1 + i, log_c + 1);
@@ -446,7 +519,7 @@ static bool sys_find_esp_port(char *out_port, size_t max_len) {
 
 static bool screen_welcome(const system_info_t *info) {
     int start_row, start_col;
-    tui_draw_dialog("OpenC6 BIOS v2.0-ME Setup", 74, 18, &start_row, &start_col);
+    tui_draw_dialog("OpenC6 BIOS " OPENC6_VERSION_STR " Setup", 74, 18, &start_row, &start_col);
 
     tui_move_cursor(start_row + 2, start_col + 4);
     printf(ANSI_BG_GRAY ANSI_FG_BLACK ANSI_BOLD "Welcome to the OpenC6 Automated Deployment Wizard!" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK);
@@ -456,15 +529,15 @@ static bool screen_welcome(const system_info_t *info) {
 
     tui_move_cursor(start_row + 5, start_col + 4);
     printf("Package Mgr   : %s", info->pkg_mgr == PKG_PACMAN ? "pacman (Arch Linux)" :
-    info->pkg_mgr == PKG_APT ? "apt (Debian/Ubuntu)" : "Generic Linux (Manual)");
+                                info->pkg_mgr == PKG_APT ? "apt (Debian/Ubuntu)" : "Generic Linux (Manual)");
 
     tui_move_cursor(start_row + 6, start_col + 4);
     printf("Environment   : %s", info->is_wsl ? ANSI_FG_RED "WSL2 (Windows Subsystem for Linux)" ANSI_FG_BLACK : "Native Linux");
 
     tui_move_cursor(start_row + 8, start_col + 4);
-    printf("This installer will verify dependencies, deploy ESP-IDF v6.1,");
+    printf("This installer will verify dependencies, deploy the ESP-IDF toolchain,");
     tui_move_cursor(start_row + 9, start_col + 4);
-    printf("compile the host BIOS firmware, erase flash, and install OpenC6.");
+    printf("compile the target firmware, erase flash, and install OpenC6.");
 
     int selected_button = 0;
 
@@ -495,6 +568,60 @@ static bool screen_welcome(const system_info_t *info) {
             selected_button = 1 - selected_button;
         } else if (c == '\n' || c == '\r' || c == ' ') {
             return (selected_button == 0);
+        } else if (c == 'q' || c == 'Q') {
+            return false;
+        }
+    }
+}
+
+/**
+ * @brief Interactive TUI hardware platform selector populated dynamically from targets.conf.
+ */
+static bool screen_select_target(const target_list_t *targets, int *selected_idx) {
+    int start_row, start_col;
+    tui_draw_dialog("Hardware Target Selection", 74, 18, &start_row, &start_col);
+
+    tui_move_cursor(start_row + 2, start_col + 4);
+    printf(ANSI_BG_GRAY ANSI_FG_BLACK ANSI_BOLD "Select hardware target platform for OpenC6:" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK);
+
+    tui_move_cursor(start_row + 3, start_col + 4);
+    printf("Use " ANSI_BOLD "↑ / ↓" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK " arrow keys to navigate, "
+           ANSI_BOLD "[Enter]" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK " to select:");
+
+    int current = 0;
+
+    while (1) {
+        for (int i = 0; i < targets->count && i < 8; i++) {
+            tui_move_cursor(start_row + 5 + i, start_col + 6);
+            if (i == current) {
+                printf(ANSI_BG_BLUE ANSI_FG_WHITE ANSI_BOLD " [*] %-36.36s [%-8.8s] " ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK,
+                       targets->items[i].name, targets->items[i].idf_target);
+            } else {
+                printf(" [ ] %-36.36s [%-8.8s] ",
+                       targets->items[i].name, targets->items[i].idf_target);
+            }
+        }
+
+        tui_move_cursor(start_row + 15, start_col + 24);
+        printf(ANSI_BG_BLUE ANSI_FG_WHITE ANSI_BOLD "[ Select & Continue ]" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK);
+        fflush(stdout);
+
+        char c = (char)getchar();
+        if (c == '\033') {
+            getchar();
+            char arrow = (char)getchar();
+            if (arrow == 'A') { /* UP */
+                if (current > 0) current--;
+                else current = targets->count - 1;
+            } else if (arrow == 'B') { /* DOWN */
+                if (current < targets->count - 1) current++;
+                else current = 0;
+            }
+        } else if (c == '\t') {
+            current = (current + 1) % targets->count;
+        } else if (c == '\n' || c == '\r' || c == ' ') {
+            *selected_idx = current;
+            return true;
         } else if (c == 'q' || c == 'Q') {
             return false;
         }
@@ -574,7 +701,7 @@ static bool screen_check_dependencies(const system_info_t *info) {
     }
 }
 
-static bool step_deploy_idf(void) {
+static bool step_deploy_idf(const target_info_t *target) {
     char idf_dir[256];
     const char *home = getenv("HOME");
     snprintf(idf_dir, sizeof(idf_dir), "%s/esp-idf", home ? home : ".");
@@ -593,36 +720,66 @@ static bool step_deploy_idf(void) {
 
     char install_tools_cmd[512];
     snprintf(install_tools_cmd, sizeof(install_tools_cmd),
-             "bash -c 'cd %s && ./install.sh esp32c6'", idf_dir);
+             "bash -c 'cd %s && ./install.sh %s'", idf_dir, target->idf_target);
 
-    return run_task_with_log_box("Installing RISC-V Toolchain (ESP32-C6 Target)", install_tools_cmd);
+    char title[128];
+    snprintf(title, sizeof(title), "Installing Toolchain (%s Target)", target->idf_target);
+    return run_task_with_log_box(title, install_tools_cmd);
 }
 
-static bool step_build_openc6(void) {
-    char build_cmd[512];
+static bool step_build_openc6(const target_info_t *target) {
     const char *home = getenv("HOME");
-    snprintf(build_cmd, sizeof(build_cmd),
-             "bash -c 'source %s/esp-idf/export.sh >/dev/null 2>&1 && idf.py build'",
-             home ? home : ".");
 
-    return run_task_with_log_box("Compiling OpenC6 BIOS Firmware", build_cmd);
+    /* Check if sdkconfig matches target; if not, switch target via idf.py set-target */
+    bool target_switch_needed = true;
+    FILE *cfg = fopen("sdkconfig", "r");
+    if (cfg) {
+        char line[256];
+        char target_needle[64];
+        snprintf(target_needle, sizeof(target_needle), "CONFIG_IDF_TARGET=\"%s\"", target->idf_target);
+        while (fgets(line, sizeof(line), cfg)) {
+            if (strstr(line, target_needle)) {
+                target_switch_needed = false;
+                break;
+            }
+        }
+        fclose(cfg);
+    }
+
+    char build_cmd[512];
+    if (target_switch_needed) {
+        snprintf(build_cmd, sizeof(build_cmd),
+                 "bash -c 'source %s/esp-idf/export.sh >/dev/null 2>&1 && idf.py set-target %s && idf.py build'",
+                 home ? home : ".", target->idf_target);
+    } else {
+        snprintf(build_cmd, sizeof(build_cmd),
+                 "bash -c 'source %s/esp-idf/export.sh >/dev/null 2>&1 && idf.py build'",
+                 home ? home : ".");
+    }
+
+    char title[128];
+    snprintf(title, sizeof(title), "Compiling OpenC6 BIOS [%s]", target->name);
+    return run_task_with_log_box(title, build_cmd);
 }
 
-static bool screen_hardware_guide(const system_info_t *info, char *selected_port, size_t max_port_len) {
+static bool screen_hardware_guide(const system_info_t *info, const target_info_t *target,
+                                  char *selected_port, size_t max_port_len) {
     int start_row, start_col;
     tui_draw_dialog("Hardware Connection & Download Mode", 74, 18, &start_row, &start_col);
 
     tui_move_cursor(start_row + 2, start_col + 4);
-    printf(ANSI_BG_GRAY ANSI_FG_BLACK ANSI_BOLD "Put your ESP32-C6 into Hardware Download Mode:" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK);
+    printf(ANSI_BG_GRAY ANSI_FG_BLACK ANSI_BOLD "Put your %-24.24s into Download Mode:" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK,
+           target->name);
 
     tui_move_cursor(start_row + 4, start_col + 4);
-    printf("1. " ANSI_BOLD "UNPLUG" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK " the USB Type-C cable from your board.");
+    printf("1. " ANSI_BOLD "UNPLUG" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK " the USB cable from your board.");
 
     tui_move_cursor(start_row + 5, start_col + 4);
-    printf("2. " ANSI_BOLD "PRESS AND HOLD" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK " the physical [ BOOT ] button (GPIO 9).");
+    printf("2. " ANSI_BOLD "PRESS AND HOLD" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK " the [ BOOT ] button (%s).",
+           target->boot_pin);
 
     tui_move_cursor(start_row + 6, start_col + 4);
-    printf("3. " ANSI_BOLD "PLUG IN" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK " the USB Type-C cable into your workstation.");
+    printf("3. " ANSI_BOLD "PLUG IN" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK " the USB cable into your workstation.");
 
     tui_move_cursor(start_row + 7, start_col + 4);
     printf("4. " ANSI_BOLD "RELEASE" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK " the [ BOOT ] button after 1 second.");
@@ -645,7 +802,7 @@ static bool screen_hardware_guide(const system_info_t *info, char *selected_port
                 return true;
             } else {
                 tui_move_cursor(start_row + 12, start_col + 14);
-                printf(ANSI_FG_RED ANSI_BOLD "No ESP32-C6 port detected! Check cable & retry." ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK);
+                printf(ANSI_FG_RED ANSI_BOLD "No serial port detected! Check cable & retry." ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK);
                 fflush(stdout);
             }
         }
@@ -685,12 +842,13 @@ static bool step_flash_firmware(const char *port) {
     return run_task_with_log_box("Writing OpenC6 Firmware to Flash", flash_cmd);
 }
 
-static void screen_success(const char *port) {
+static void screen_success(const target_info_t *target, const char *port) {
     int start_row, start_col;
     tui_draw_dialog("OpenC6 Successfully Deployed", 74, 16, &start_row, &start_col);
 
     tui_move_cursor(start_row + 2, start_col + 4);
-    printf(ANSI_BG_GRAY ANSI_FG_GREEN ANSI_BOLD "OpenC6 BIOS v2.0-ME is now installed on your ESP32-C6!" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK);
+    printf(ANSI_BG_GRAY ANSI_FG_GREEN ANSI_BOLD "OpenC6 BIOS " OPENC6_VERSION_STR " is now installed on your %s!" ANSI_RESET ANSI_BG_GRAY ANSI_FG_BLACK,
+           target->name);
 
     tui_move_cursor(start_row + 4, start_col + 4);
     printf("Open your serial terminal to access the shell:");
@@ -714,9 +872,6 @@ static void screen_success(const char *port) {
     }
 }
 
-/**
- * @brief Dumps last captured task logs to stderr upon abnormal termination.
- */
 static void dump_last_error_log(const char *failed_step) {
     tui_restore_terminal();
     fprintf(stderr, "\n============================================================\n");
@@ -747,6 +902,9 @@ int main(void) {
     system_info_t sys_info;
     sys_detect_distribution(&sys_info);
 
+    target_list_t targets;
+    sys_load_targets(&targets);
+
     tui_enable_raw_mode();
     tui_draw_background(rows, cols);
 
@@ -755,46 +913,54 @@ int main(void) {
         return EXIT_SUCCESS;
     }
 
-    /* 2. Check & Install Host Packages */
+    /* 2. Select Hardware Platform (Populated dynamically from targets.conf) */
+    int selected_target_idx = 0;
+    tui_draw_background(rows, cols);
+    if (!screen_select_target(&targets, &selected_target_idx)) {
+        return EXIT_SUCCESS;
+    }
+    const target_info_t *target = &targets.items[selected_target_idx];
+
+    /* 3. Check & Install Host Packages */
     tui_draw_background(rows, cols);
     if (!screen_check_dependencies(&sys_info)) {
         return EXIT_FAILURE;
     }
 
-    /* 3. Clone & Install ESP-IDF v6.1 */
-    if (!step_deploy_idf()) {
-        dump_last_error_log("ESP-IDF v6.1 Deployment & Toolchain Setup");
+    /* 4. Clone & Install ESP-IDF for selected platform */
+    if (!step_deploy_idf(target)) {
+        dump_last_error_log("ESP-IDF Toolchain Setup");
         return EXIT_FAILURE;
     }
 
-    /* 4. Compile OpenC6 BIOS */
-    if (!step_build_openc6()) {
+    /* 5. Compile OpenC6 BIOS */
+    if (!step_build_openc6(target)) {
         dump_last_error_log("Firmware Compilation (idf.py build)");
         return EXIT_FAILURE;
     }
 
-    /* 5. Prompt for Download Mode & Auto-detect Port */
+    /* 6. Prompt for Download Mode & Auto-detect Port */
     char target_port[64] = {0};
     tui_draw_background(rows, cols);
-    if (!screen_hardware_guide(&sys_info, target_port, sizeof(target_port))) {
+    if (!screen_hardware_guide(&sys_info, target, target_port, sizeof(target_port))) {
         return EXIT_SUCCESS;
     }
 
-    /* 6. Sanitize SPI Flash Memory (Erase Chip) */
+    /* 7. Sanitize SPI Flash Memory (Erase Chip) */
     if (!step_erase_flash(target_port)) {
         dump_last_error_log("SPI Flash Erasure (erase-flash)");
         return EXIT_FAILURE;
     }
 
-    /* 7. Flash Firmware to Hardware */
+    /* 8. Flash Firmware to Hardware */
     if (!step_flash_firmware(target_port)) {
         dump_last_error_log("Firmware Flashing (idf.py flash)");
         return EXIT_FAILURE;
     }
 
-    /* 8. Success Banner */
+    /* 9. Success Banner */
     tui_draw_background(rows, cols);
-    screen_success(target_port);
+    screen_success(target, target_port);
 
     return EXIT_SUCCESS;
 }
