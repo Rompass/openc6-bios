@@ -1,3 +1,11 @@
+/*
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -803,6 +811,7 @@ void boot_manager_shell(const openc6_abi_t *abi)
                 }
             }
         }
+
         else if (strcmp(cmd, "rm") == 0) {
             char *arg = strtok(NULL, " ");
             if (!arg) { hw_usb_print("Usage: rm <path>\r\n"); continue; }

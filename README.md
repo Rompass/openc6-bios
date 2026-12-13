@@ -1,6 +1,6 @@
 # OpenC6 BIOS: Advanced Modular Firmware and Microkernel for ESP32-C6
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](https://opensource.org/licenses/MPL-2.0)
 [![Hardware: ESP32-C6](https://img.shields.io/badge/Hardware-ESP32--C6-red.svg)](https://www.espressif.com/en/products/socs/esp32-c6)
 [![Architecture: RISC-V](https://img.shields.io/badge/Architecture-RISC--V-orange.svg)](https://riscv.org/)
 [![Reddit: r/OpenC6](https://img.shields.io/badge/Reddit-r%2FOpenC6-FF4500?logo=reddit&logoColor=white)](https://reddit.com/r/OpenC6)
@@ -164,12 +164,14 @@ sudo pacman -S make
 sudo apt update && sudo apt install -y make
 ```
 
-Clone the repository and launch the automated setup wizard:
+Clone the repository (with the `tools/` SDK submodule) and launch the automated setup wizard:
 ```bash
-git clone https://github.com/Rompass/openc6-bios.git
+git clone --recursive https://github.com/Rompass/openc6-bios.git
 cd openc6-bios
 make setup
 ```
+
+*(If you cloned without `--recursive`, run `git submodule update --init --recursive` first.)*
 
 ### 2. Manual Build and Flash (Advanced)
 If you already have ESP-IDF v6.1+ configured and sourced in your active shell:
@@ -179,19 +181,24 @@ idf.py build erase-flash flash monitor -p /dev/ttyACM0
 ```
 
 ### 3. Build Host Utilities and Target Payloads
-The `tools/` directory includes an automated build system that compiles host utilities (`openc6_loader`, `zc6_pack`) alongside bare-metal RISC-V payloads in `tools/example/*.c`:
+The `tools/` submodule ([openc6-tools](https://github.com/Rompass/openc6-tools)) includes an automated build system that compiles the host loader (`openc6_loader`) alongside bare-metal RISC-V payloads in `tools/example/*.c`:
 
 ```bash
 cd tools
 
-# Builds host tools and cross-compiles all example/*.c payloads
+# Builds host loader and cross-compiles all example/*.c payloads
 make
 ```
 
 Build outputs are placed in `tools/build/bin/`:
 * `tools/build/bin/openc6_loader` — Host deployment utility.
-* `tools/build/bin/zc6_pack` — ZC6 payload compression tool.
 * `tools/build/bin/payloads/*.bin` — Compiled flat RISC-V binary payloads.
+
+To build the **ZC6 compression utility** (`zc6_pack`) from the project root:
+```bash
+make zc6_pack
+```
+* Output binary: `setup/zc6_pack/build/zc6_pack`
 
 ### 4. Deploy and Run Payloads via Serial (Type-C)
 To stream and execute a compiled payload over the native USB CDC interface:
@@ -265,7 +272,11 @@ Discussions, payload showcases, hardware hacking experiments, and announcements 
 
 ## License
 
-This project is licensed under the MIT License. See `LICENSE` for details.
+Copyright (c) 2026 Rompass and OpenC6 contributors.
+
+The OpenC6 BIOS firmware, HAL, filesystem, ZC6 engine, and setup utilities are licensed under the **Mozilla Public License 2.0 (MPL-2.0)**. See [`LICENSE`](LICENSE) for details.
+
+The [`tools/`](tools/) submodule ([openc6-tools](https://github.com/Rompass/openc6-tools) — OpenC6 Payload SDK, examples, and `openc6_loader`) is maintained separately under the **MIT License**.
 
 ---
 

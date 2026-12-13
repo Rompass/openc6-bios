@@ -3,3 +3,5 @@ sdkconfig
 sdkconfig.old
 dependencies.lock
 managed_components/
+setup/build/
+setup/zc6_pack/build/

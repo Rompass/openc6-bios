@@ -1,3 +1,11 @@
+/*
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
@@ -75,18 +83,14 @@ extern void __real_esp_restart_noos(void);
  */
 void __wrap_esp_restart_noos(void)
 {
-    uint32_t mcause = 0;
-    hal_cpu_read_mcause();
-
-    /* Check if this is an actual CPU hardware exception (bit 31 is 0 and cause is non-zero) */
+    uint32_t mcause = hal_cpu_read_mcause();
     bool is_genuine_crash = ((mcause & (1UL << 31)) == 0) && (mcause != 0);
 
     if (is_genuine_crash) {
-        uint32_t mepc = 0, mtval = 0, ra = 0, sp = 0;
-        hal_cpu_read_mepc();
-        hal_cpu_read_mtval();
-        hal_cpu_read_ra();
-        hal_cpu_read_sp();
+        uint32_t mepc  = hal_cpu_read_mepc();
+        uint32_t mtval = hal_cpu_read_mtval();
+        uint32_t ra    = hal_cpu_read_ra();
+        uint32_t sp    = hal_cpu_read_sp();
 
         hw_usb_print("\r\n======================================================================\r\n");
         hw_usb_print("[CRASH_INTERCEPTED] CPU Exception trapped before reboot!\r\n");

@@ -1,4 +1,8 @@
-set(ZC6_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../components/zc6)
+cmake_minimum_required(VERSION 3.16)
+project(zc6_pack C)
+
+set(CMAKE_C_STANDARD 11)
+set(ZC6_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../components/zc6")
 
 add_executable(zc6_pack
     src/zc6_pack.c
