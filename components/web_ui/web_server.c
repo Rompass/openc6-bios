@@ -6,6 +6,11 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
+#include "hal_board.h"
+#include "web_ui.h"
+
+#if HAL_CAP_WIFI
+
 #include <esp_http_server.h>
 #include <esp_log.h>
 #include <esp_system.h>
@@ -280,3 +285,11 @@ void web_ui_start(void)
         httpd_register_uri_handler(server, &uri_trig_ota);
     }
 }
+
+#else /* HAL_CAP_WIFI == 0 */
+
+void web_ui_start(void)
+{
+}
+
+#endif /* HAL_CAP_WIFI */

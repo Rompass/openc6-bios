@@ -11,6 +11,7 @@
 #include "openc6_abi.h"
 #include "hw_usb.h"
 #include "management_engine.h"
+#include "hal_board.h"
 #include "hal_gpio.h"
 #include "hal_pmp.h"
 #include "hal_cpu.h"
@@ -27,8 +28,10 @@
 #include "esp_heap_caps.h"
 #include "esp_task_wdt.h"
 #include "led_mgmt.h"
+#if HAL_CAP_WIFI
 #include "lwip/sockets.h"
 #include "esp_netif.h"
+#endif
 #include "hal_flash.h"
 #include "openc6_fs.h"
 #include "hal_crypto.h"
@@ -172,6 +175,7 @@ static void trap_print_hex(uint32_t val)
  */
 void sandbox_close_task_sockets(TaskHandle_t task)
 {
+    #if HAL_CAP_WIFI
     if (task == NULL) {
         return;
     }
@@ -195,6 +199,9 @@ void sandbox_close_task_sockets(TaskHandle_t task)
         }
     }
     portEXIT_CRITICAL(&s_sandbox_lock);
+    #else
+    (void)task;
+    #endif
 }
 
 /**
@@ -689,6 +696,7 @@ int sandbox_dispatch_trap(sandbox_trap_frame_t *frame, uint32_t mcause, uint32_t
                 break;
             }
 
+            #if HAL_CAP_WIFI
             case SYS_WIFI_IS_CONNECTED: {
                 extern bool wifi_mgmt_is_connected(void);
                 frame->a0 = wifi_mgmt_is_connected() ? 1 : 0;
@@ -839,6 +847,20 @@ int sandbox_dispatch_trap(sandbox_trap_frame_t *frame, uint32_t mcause, uint32_t
                 frame->a0 = 0;
                 break;
             }
+            #else
+            case SYS_WIFI_IS_CONNECTED:
+            case SYS_TCP_CLOSE:
+                frame->a0 = 0;
+                break;
+
+            case SYS_NET_GET_IP:
+            case SYS_TCP_LISTEN:
+            case SYS_TCP_ACCEPT:
+            case SYS_TCP_READ:
+            case SYS_TCP_WRITE:
+                frame->a0 = (uint32_t)-1;
+                break;
+                #endif /* HAL_CAP_WIFI */
 
             case SYS_SBRK: {
                 intptr_t incr = (intptr_t)frame->a0;

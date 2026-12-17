@@ -6,22 +6,28 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
+
+#include "hw_usb.h"
+#include "wifi_mgmt.h"
+#include "hal_board.h"
+
+#if HAL_CAP_WIFI
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
-#include "esp_wifi.h"
-#include "esp_event.h"
-#include "esp_log.h"
-#include "esp_mac.h"
-#include "esp_netif.h"
+
 #include "hal_timer.h"
-#include "wifi_mgmt.h"
 #include "nvram.h"
 #include "management_engine.h"
-#include "hw_usb.h"
 #include "led_mgmt.h"
 
 static EventGroupHandle_t s_wifi_event_group = NULL;
@@ -290,8 +296,8 @@ esp_err_t wifi_mgmt_connect(const char* ssid, const char* pass, bool save_nvram)
     esp_wifi_connect();
 
     /* Await DHCP resolution (12s limit) */
-    uint64_t start_time = esp_timer_get_time();
-    while ((esp_timer_get_time() - start_time) < 12000000ULL) {
+    uint64_t start_time = hal_timer_get_us();
+    while ((hal_timer_get_us() - start_time) < 12000000ULL) {
         management_engine_pet_watchdog();
 
         EventBits_t bits = xEventGroupGetBits(s_wifi_event_group);
@@ -435,3 +441,17 @@ bool wifi_mgmt_is_connected(void)
     }
     return (xEventGroupGetBits(s_wifi_event_group) & WIFI_CONNECTED_BIT) != 0;
 }
+
+#else /* HAL_CAP_WIFI == 0 */
+
+void wifi_mgmt_init(void) {}
+esp_err_t wifi_mgmt_scan(void) { hw_usb_print("[WIFI] Disabled on target.\r\n"); return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t wifi_mgmt_connect(const char* ssid, const char* pass, bool save_nvram) { (void)ssid; (void)pass; (void)save_nvram; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t wifi_mgmt_connect_direct(const char* ssid, const char* pass) { (void)ssid; (void)pass; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t wifi_mgmt_disconnect(void) { return ESP_OK; }
+void wifi_mgmt_print_status(void) { hw_usb_print("Status: Wi-Fi disabled on target\r\n"); }
+esp_err_t wifi_mgmt_start_ap(const char* ssid, const char* pass) { (void)ssid; (void)pass; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t wifi_mgmt_start_sta(void) { return ESP_ERR_NOT_SUPPORTED; }
+bool wifi_mgmt_is_connected(void) { return false; }
+
+#endif /* HAL_CAP_WIFI */

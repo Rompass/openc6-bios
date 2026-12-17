@@ -6,6 +6,16 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "esp_err.h"
+#include "openc6_abi.h"
+#include "hal_board.h"
+#include "web_ui.h"
+
+#if HAL_CAP_WIFI
+
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -20,7 +30,6 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "freertos/queue.h"
-#include "web_ui.h"
 #include "proc_manager.h"
 #include "led_mgmt.h"
 #include "hw_usb.h"
@@ -343,18 +352,6 @@ static void c6wsh_cmd_cp_mv(char *saveptr, bool is_move)
     }
 }
 
-static inline uint32_t get_real_cpu_mhz(void)
-{
-    uint32_t pcr = *(volatile uint32_t *)0x60096118UL;
-
-    if (pcr & (1UL << 16)) {
-        return 120;
-    } else if (((pcr >> 8) & 0xFF) == 1) {
-        return 80;
-    } else {
-        return 160;
-    }
-}
 /**
  * @brief Parses and executes command string received from web client or USB console.
  * Implements complete parity with boot_shell commands (write, cp, mv, boot, poweroff).
@@ -939,3 +936,40 @@ esp_err_t c6wsh_start(const openc6_abi_t *abi)
     c6wsh_print("\r\n[c6wsh] Daemon started. Remote Web Shell active on port 80.\r\n");
     return ESP_OK;
 }
+
+#else /* HAL_CAP_WIFI == 0 */
+
+void c6wsh_execute_command(const char *cmd_line)
+{
+    (void)cmd_line;
+}
+
+bool c6wsh_get_pending_command(char *dest, size_t max_len)
+{
+    (void)dest;
+    (void)max_len;
+    return false;
+}
+
+void c6wsh_write_output(const uint8_t *data, size_t len)
+{
+    (void)data;
+    (void)len;
+}
+
+bool c6wsh_is_active(void)
+{
+    return false;
+}
+
+void c6wsh_stop(void)
+{
+}
+
+esp_err_t c6wsh_start(const openc6_abi_t *abi)
+{
+    (void)abi;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+#endif /* HAL_CAP_WIFI */

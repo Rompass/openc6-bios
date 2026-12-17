@@ -20,6 +20,8 @@
 #define HAL_CAP_THERMAL_SENSOR  1
 #define HAL_CAP_BOD             1
 #define HAL_CAP_WS2812          1
+#define HAL_CAP_WIFI            1
+#define HAL_CAP_TUI             1
 
 /* Hardware Clear CMOS / NVRAM Factory Reset jumper */
 #define HAL_PIN_CMOS_GND        1

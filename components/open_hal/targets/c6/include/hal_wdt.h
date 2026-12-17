@@ -46,6 +46,10 @@
 #define C6_LP_WDT_FLASHBOOT_EN   (1UL << 12)
 #define C6_LP_WDT_EN             (1UL << 31)
 
+#define C6_LP_WDT_SWD_CONFIG_REG    ((volatile uint32_t *)(C6_LP_WDT_BASE + 0x1C))
+#define C6_LP_WDT_SWD_WPROTECT_REG  ((volatile uint32_t *)(C6_LP_WDT_BASE + 0x20))
+#define C6_LP_WDT_SWD_AUTO_FEED_BIT (1UL << 18)
+
 void hal_wdt_timg_save_and_disable(void);
 void hal_wdt_timg_restore(void);
 void hal_wdt_timg_clear_and_halt(void);

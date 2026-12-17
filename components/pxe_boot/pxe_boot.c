@@ -7,20 +7,23 @@
  */
 
 #include "pxe_boot.h"
+#include "hal_board.h"
+#include "hw_usb.h"
+
+
+#if HAL_CAP_WIFI
 #include "esp_log.h"
 #include "esp_http_client.h"
 #include "esp_partition.h"
 #include "esp_ota_ops.h"
+#include "proc_manager.h"
+#include "sandbox.h"
+#include "openc6_fs.h"
+#include "hal_flash.h"
 #include <string.h>
 #include <stdlib.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-
-#include "sandbox.h"
-#include "openc6_fs.h"
-#include "hal_flash.h"
-#include "hw_usb.h"
-#include "proc_manager.h"
 
 static const char *TAG = "PXE_BOOT";
 
@@ -283,3 +286,18 @@ bool pxe_bios_ota_execute(const char* url)
     esp_ota_abort(update_handle);
     return false;
 }
+
+#else /* HAL_CAP_WIFI == 0 */
+
+bool pxe_boot_execute(const char* url) {
+    (void)url;
+    hw_usb_print("[PXE] Disabled (no Wi-Fi on target).\r\n");
+    return false;
+}
+
+bool pxe_bios_ota_execute(const char* url) {
+    (void)url;
+    return false;
+}
+
+#endif /* HAL_CAP_WIFI */

@@ -15,8 +15,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_ota_ops.h"
+#include "hal_board.h"
+#if HAL_CAP_WIFI
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#endif
 #include "hal_power.h"
 #include "hal_flash.h"
 
@@ -35,6 +38,7 @@
 #include "openc6_fs.h"
 #include "openc6_syscall.h"
 #include "hal_cpu.h"
+#include "tui.h"
 
 #define BIOS_AP_SSID    "BIOS_SETUP_C6"
 static const char *TAG = "BIOS_CORE";
@@ -490,8 +494,10 @@ void bios_enter_s5_state(void)
     led_mgmt_set_color(0, 0, 0);
     vTaskDelay(pdMS_TO_TICKS(100));
 
+    #if HAL_CAP_WIFI
     wifi_mgmt_disconnect();
     esp_wifi_stop();
+    #endif
 
     bool wake_ulp = false;
     if (is_me_enabled && management_engine_is_active()) {
@@ -542,6 +548,7 @@ void bios_core_start(void)
         ulp_me_hp_is_awake = 1;
     }
 
+    #if HAL_CAP_WIFI
     bios_update_state_t ota_state;
     nvram_get_bios_update_state(&ota_state);
 
@@ -564,6 +571,7 @@ void bios_core_start(void)
             }
         }
     }
+    #endif
 
     /* Hardware CMOS Clear jumper check: revert NVRAM to baseline schema defaults */
     if (hal_power_check_clear_cmos_jumper()) {
@@ -644,6 +652,7 @@ void bios_core_start(void)
     execute_boot:
     if (enter_setup) {
         enter_setup = false;
+
         aura_mode_t aura;
         nvram_get_aura_mode(&aura);
         if (aura == AURA_RAINBOW) {
@@ -652,19 +661,27 @@ void bios_core_start(void)
             led_mgmt_set_color(COLOR_BIOS_SETUP);
         }
 
+        #if HAL_CAP_WIFI
         wifi_mgmt_start_ap(BIOS_AP_SSID, "12345678");
         web_ui_start();
+        #endif
 
+        #if !HAL_CAP_WIFI || HAL_CAP_TUI
+        tui_bios_setup_run();
+        enter_shell = true;
+        #else
         while (1) {
             management_engine_pet_watchdog();
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
+        #endif
     }
 
     /* Check whether c6wsh remote web shell is enabled in NVRAM */
     c6wsh_state_t wsh_state = C6WSH_DISABLED;
     nvram_get_c6wsh_state(&wsh_state);
 
+    #if HAL_CAP_WIFI
     if (wsh_state == C6WSH_ENABLED) {
         hw_usb_print("\r\n[C6WSH] Web Shell is ENABLED in NVRAM. Establishing Wi-Fi...\r\n");
 
@@ -735,6 +752,12 @@ void bios_core_start(void)
             enter_shell = true;
         }
     }
+    #else
+    if (wsh_state == C6WSH_ENABLED) {
+        hw_usb_print("[C6WSH] Wi-Fi disabled on target. Opening local USB shell.\r\n");
+        enter_shell = true;
+    }
+    #endif
 
     if (enter_shell) {
         enter_shell = false;

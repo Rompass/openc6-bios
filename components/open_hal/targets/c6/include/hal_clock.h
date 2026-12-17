@@ -26,6 +26,9 @@
 #define HAL_CLOCK_MID_MHZ        120U
 #define HAL_CLOCK_HIGH_MHZ       160U
 
+#define C6_PMU_IMM_HP_CK_POWER_REG  ((volatile uint32_t *)0x600B00CCUL)
+#define C6_PMU_BBPLL_POWER_ON_MASK  ((1UL << 30) | (1UL << 29) | (1UL << 27) | (1UL << 25))
+
 /**
  * @brief Reads physical HP CPU clock directly from silicon PCR register.
  * Always inlined (IRAM-safe).

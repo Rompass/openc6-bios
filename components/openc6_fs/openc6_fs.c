@@ -17,8 +17,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_task_wdt.h"
-#include "esp_wifi.h"
-#include "wifi_mgmt.h"
 #include "me_shared.h"
 #include "management_engine.h"
 
