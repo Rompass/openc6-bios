@@ -28,23 +28,23 @@ extern int __global_pointer$;
 static inline __attribute__((always_inline)) uint32_t hal_cpu_irq_disable(void)
 {
     uint32_t old_mstatus;
-    asm volatile ("csrrci %0, mstatus, 8" : "=r"(old_mstatus));
+    asm volatile ("csrrci %0, mstatus, 8" : "=r"(old_mstatus) : : "memory");
     return old_mstatus;
 }
 
 static inline __attribute__((always_inline)) void hal_cpu_irq_restore(uint32_t old_mstatus)
 {
-    asm volatile ("csrw mstatus, %0" : : "r"(old_mstatus));
+    asm volatile ("csrw mstatus, %0" : : "r"(old_mstatus) : "memory");
 }
 
 static inline __attribute__((always_inline)) void hal_cpu_irq_enable(void)
 {
-    asm volatile ("csrs mstatus, 8");
+    asm volatile ("csrs mstatus, 8" : : : "memory");
 }
 
 static inline __attribute__((always_inline)) void hal_cpu_irq_disable_only(void)
 {
-    asm volatile ("csrc mstatus, 8");
+    asm volatile ("csrc mstatus, 8" : : : "memory");
 }
 
 static inline __attribute__((always_inline)) uint32_t hal_cpu_read_mcause(void)
